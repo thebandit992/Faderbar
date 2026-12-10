@@ -1,0 +1,48 @@
+import AppKit
+import Observation
+
+/// One row in the mixer: an app and all of its audio processes.
+@MainActor
+@Observable
+final class MixerApp: Identifiable {
+    let id: String
+    let name: String
+    let icon: NSImage
+
+    /// Slider position from 0 to 1.
+    var volume: Float
+    var isMuted: Bool
+    var isPlaying = false
+    /// Smoothed output level from 0 to 1, for the level meter.
+    var level: Float = 0
+
+    /// True when the app has a custom volume that Faderbar failed to apply.
+    var hasError = false
+
+    @ObservationIgnored var processes: [HALProcess] = []
+    @ObservationIgnored var tap: ProcessTap?
+    /// Watches the tap's aggregate device for interruptions.
+    @ObservationIgnored var tapListeners: [PropertyListener] = []
+    /// Stops audio IO a few seconds after the app went quiet.
+    @ObservationIgnored var pendingStop: Task<Void, Never>?
+    /// Set when taking control of this app failed, to the device and processes it
+    /// failed for. Control is not attempted again until one of them changes or the
+    /// user touches the app's controls, so a failing app is not muted over and over.
+    @ObservationIgnored var blockedSignature: String?
+    /// The volume to return to when unmuting a slider that was dragged to zero.
+    @ObservationIgnored var volumeBeforeEdit: Float?
+
+    init(owner: AppResolver.Owner, volume: Float, isMuted: Bool) {
+        self.id = owner.id
+        self.name = owner.name
+        self.icon = owner.icon
+        self.volume = volume
+        self.isMuted = isMuted
+    }
+
+    var isAdjusted: Bool { isMuted || volume < 0.995 }
+
+    /// The linear gain for the current slider position. Squaring the position makes
+    /// the slider feel even across its range, like the system volume slider.
+    var gain: Float { isMuted ? 0 : volume * volume }
+}
