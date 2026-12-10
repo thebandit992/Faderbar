@@ -16,6 +16,9 @@ enum Main {
         if let path = value(after: "--selftest") {
             SelfTest.run(logPath: path)
         }
+        if let path = value(after: "--demo") {
+            MainActor.assumeIsolated { Demo.run(directory: path) }
+        }
         if let path = value(after: "--snapshot") {
             MainActor.assumeIsolated { Snapshot.run(path: path) }
         }

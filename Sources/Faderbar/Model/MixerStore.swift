@@ -19,7 +19,7 @@ final class MixerStore {
     /// True while the mixer window is on screen. Level meters only run while it is.
     var isPresented = false {
         didSet {
-            guard isPresented != oldValue else { return }
+            guard isPresented != oldValue, !isDemo else { return }
             if isPresented {
                 refreshDevices()
                 refreshProcesses()
@@ -42,6 +42,8 @@ final class MixerStore {
     private var settings: [String: SavedSetting]
     @ObservationIgnored private let permissionOverride: CapturePermission.Status?
     @ObservationIgnored private let persistsSettings: Bool
+    /// True for a store with staged content that never touches Core Audio.
+    @ObservationIgnored private let isDemo: Bool
     @ObservationIgnored private var systemListeners: [PropertyListener] = []
     @ObservationIgnored private var deviceListeners: [PropertyListener] = []
     @ObservationIgnored private var processListeners: [AudioObjectID: PropertyListener] = [:]
@@ -73,6 +75,7 @@ final class MixerStore {
     init(persistsSettings: Bool = true, permissionOverride: CapturePermission.Status? = nil) {
         self.persistsSettings = persistsSettings
         self.permissionOverride = permissionOverride
+        self.isDemo = false
         if persistsSettings,
            let data = UserDefaults.standard.data(forKey: Self.settingsKey),
            let decoded = try? JSONDecoder().decode([String: SavedSetting].self, from: data) {
@@ -110,6 +113,23 @@ final class MixerStore {
 
         refreshDevices()
         refreshProcesses()
+    }
+
+    /// A store with staged apps and devices and no connection to Core Audio. The
+    /// README demo is rendered from one, so it never shows what the person who
+    /// renders it happens to be running.
+    init(demoApps: [MixerApp], devices: [OutputDevice]) {
+        persistsSettings = false
+        permissionOverride = .authorized
+        isDemo = true
+        settings = [:]
+        permission = .authorized
+        apps = demoApps
+        self.devices = devices
+        currentDevice = devices.first
+        outputVolume = 0.6
+        outputHasVolumeControl = true
+        outputHasMuteControl = true
     }
 
     // MARK: - Intents
@@ -162,6 +182,10 @@ final class MixerStore {
 
     func setOutputVolume(_ volume: Float) {
         guard let currentDevice, outputHasVolumeControl else { return }
+        if isDemo {
+            outputVolume = volume
+            return
+        }
         currentDevice.volume = volume
         outputVolume = volume
         if outputMuted, volume > 0, outputHasMuteControl {
@@ -171,7 +195,7 @@ final class MixerStore {
     }
 
     func toggleOutputMute() {
-        guard let currentDevice else { return }
+        guard let currentDevice, !isDemo else { return }
         let isSilent = outputMuted || (outputHasVolumeControl && outputVolume < 0.005)
         if isSilent {
             if outputMuted, outputHasMuteControl {
@@ -192,6 +216,10 @@ final class MixerStore {
     }
 
     func select(_ device: OutputDevice) {
+        if isDemo {
+            currentDevice = device
+            return
+        }
         device.makeSystemDefault()
     }
 

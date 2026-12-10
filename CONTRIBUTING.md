@@ -1,22 +1,44 @@
 # Contributing to Faderbar
 
-Thanks for helping out.
+Issues and pull requests are welcome.
 
-## Reporting a bug
+## Build and test
 
-Please include:
+```bash
+swift test                           # unit tests for the audio callback
+Scripts/build-app.sh                 # build/Faderbar.app, ad-hoc signed
+CONFIG=debug Scripts/build-app.sh    # debug build
+UNIVERSAL=1 Scripts/build-app.sh     # Apple silicon and Intel
+swift Scripts/make-icon.swift        # regenerate the icon
+Scripts/make-demo.sh                 # regenerate the README animations (needs gifski)
+```
 
-- your macOS version and Mac model
-- the output device you were using (built-in speakers, AirPods, an audio interface …)
-- the app whose volume misbehaved
-- what you expected and what happened instead
+A locally built app is ad-hoc signed, and macOS ties the audio permission to the exact
+build, so it asks again after every rebuild. Sign with your own certificate to avoid
+that: `SIGN_IDENTITY="Developer ID Application: …" Scripts/build-app.sh`.
+
+## Diagnostics
+
+Two checks run without the menu bar:
+
+```bash
+# Plays a short sound twice, taps it and checks that a gain of 0.25 measures as 0.25.
+open -n build/Faderbar.app --args --selftest /tmp/faderbar-selftest.log
+
+# Renders the mixer to a PNG and writes the app list next to it.
+open -n build/Faderbar.app --args --snapshot /tmp/faderbar.png
+```
+
+Launch both with `open`, as shown. macOS grants the audio permission to the app that
+is responsible for a process. If you run the binary inside the bundle from a shell,
+that is your terminal, and the self-test fails with `permission not granted`.
 
 ## Making a change
 
 1. Fork the repository and create a branch.
-2. Run `swift test` and `Scripts/build-app.sh`; both must pass without warnings.
-3. If you touched anything under `Sources/Faderbar/Audio`, run the self-test from the
-   README and listen for clicks, dropouts and echo with real apps.
+2. Run `swift test` and `Scripts/build-app.sh`. Both must pass without warnings.
+3. If you touched `Sources/Faderbar/Audio`, run the self-test and listen for clicks,
+   dropouts and echo with real apps.
 4. Open a pull request that says what changed and how you tested it.
 
 ## Guidelines
@@ -30,4 +52,6 @@ Please include:
   standard spacing. If macOS already has a pattern for something, use it.
 - **Localize.** User-facing text goes through `Text("…")` or `String(localized:)`
   and gets an entry in `Resources/de.lproj/Localizable.strings`.
-- Keep the project free of third-party dependencies.
+- **No dependencies.** Keep the project free of third-party packages.
+
+[How it works](docs/how-it-works.md) explains the design.

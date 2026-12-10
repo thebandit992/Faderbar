@@ -27,6 +27,14 @@ struct OutputDevice: Identifiable, Hashable, Sendable {
         )) ?? 0
     }
 
+    /// A staged device that is not backed by Core Audio, for the README demo.
+    init(demoID id: AudioObjectID, name: String, transportType: UInt32) {
+        self.id = id
+        self.uid = "demo.\(id)"
+        self.name = name
+        self.transportType = transportType
+    }
+
     static func all() -> [OutputDevice] {
         let ids = (try? AudioObjectID.system.array(
             AudioObjectPropertyAddress(kAudioHardwarePropertyDevices), of: AudioObjectID.self
