@@ -127,9 +127,69 @@ private struct OutputVolumeRow: View {
     }
 }
 
+/// Maps slider positions to volumes. Without boost the two are the same. With boost
+/// the first two thirds of the track still cover 0 to 100 %, so turning an app down
+/// stays as precise as before, and the last third covers 100 % to the ceiling.
+enum VolumeScale {
+    static let split = 2.0 / 3.0
+
+    static func volume(at position: Double, ceiling: Double) -> Double {
+        guard ceiling > 1 else { return position }
+        return position <= split
+            ? position / split
+            : 1 + (position - split) / (1 - split) * (ceiling - 1)
+    }
+
+    static func position(of volume: Double, ceiling: Double) -> Double {
+        guard ceiling > 1 else { return volume }
+        return volume <= 1
+            ? volume * split
+            : split + (volume - 1) / (ceiling - 1) * (1 - split)
+    }
+}
+
 private struct AppRow: View {
     @Environment(MixerStore.self) private var store
     let app: MixerApp
+    @State private var isDragging = false
+    @State private var isAtDetent = false
+
+    /// The volume for a slider position. While dragging with boost on, the slider
+    /// catches at 100 %, so the normal volume is easy to find again.
+    private func volume(at position: Double) -> Float {
+        let ceiling = Double(store.volumeCeiling)
+        if ceiling > 1, isDragging, abs(position - VolumeScale.split) < 0.01 {
+            if !isAtDetent {
+                isAtDetent = true
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            }
+            return 1
+        }
+        if isAtDetent {
+            isAtDetent = false
+        }
+        let volume = VolumeScale.volume(at: position, ceiling: ceiling)
+        if ceiling > 1, !isDragging {
+            // Arrow keys move in steps that would jump over 100 %; stop there instead.
+            let old = Double(app.isMuted ? 0 : app.volume)
+            let moved = abs(position - VolumeScale.position(of: old, ceiling: ceiling))
+            if moved < 0.12, (old < 1 && volume > 1) || (old > 1 && volume < 1) {
+                return 1
+            }
+        }
+        return Float(volume)
+    }
+
+    /// One VoiceOver step, in volume rather than track position, stopping at 100 %.
+    private func step(_ direction: AccessibilityAdjustmentDirection) {
+        let old = app.isMuted ? 0 : app.volume
+        var new = old + (direction == .increment ? 0.1 : -0.1)
+        if (old < 1 && new > 1) || (old > 1 && new < 1) {
+            new = 1
+        }
+        store.beginVolumeEdit(for: app)
+        store.setVolume(new, for: app)
+    }
 
     private var isSilent: Bool { app.isMuted || app.volume < 0.005 }
 
@@ -173,10 +233,18 @@ private struct AppRow: View {
                 HStack(spacing: 8) {
                     Slider(
                         value: Binding(
-                            get: { Double(app.isMuted ? 0 : app.volume) },
-                            set: { store.setVolume(Float($0), for: app) }
+                            get: {
+                                VolumeScale.position(
+                                    of: Double(app.isMuted ? 0 : app.volume), ceiling: Double(store.volumeCeiling)
+                                )
+                            },
+                            set: { store.setVolume(volume(at: $0), for: app) }
                         ),
                         onEditingChanged: { isEditing in
+                            isDragging = isEditing
+                            if !isEditing {
+                                isAtDetent = false
+                            }
                             if isEditing {
                                 store.beginVolumeEdit(for: app)
                             }
@@ -185,6 +253,7 @@ private struct AppRow: View {
                     .controlSize(.small)
                     .accessibilityLabel(Text(verbatim: app.name))
                     .accessibilityValue(app.isMuted ? Text("Muted") : Text(verbatim: percentage))
+                    .accessibilityAdjustableAction { step($0) }
                     .accessibilityAction(named: Text("Reset Volume")) {
                         store.reset(app)
                     }
@@ -216,9 +285,16 @@ private struct LevelMeter: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(.quaternary)
                 Capsule()
-                    .fill(.tint)
+                    .fill(app.isLimiting ? AnyShapeStyle(.orange) : AnyShapeStyle(.tint))
                     .frame(width: max(0, geometry.size.width * CGFloat(app.level)))
                     .opacity(app.level > 0 ? 0.9 : 0)
+                if app.isLimiting {
+                    // A mark at the end of the track, visible with any accent colour.
+                    HStack {
+                        Spacer(minLength: 0)
+                        Capsule().fill(.primary).frame(width: 3)
+                    }
+                }
             }
         }
         .frame(height: 2.5)
@@ -392,6 +468,10 @@ private struct OptionsMenu: View {
         Menu {
             Button("Reset All Volumes") { store.resetAll() }
                 .disabled(!store.canResetAll)
+            Toggle("Allow Volume Above 100%", isOn: Binding(
+                get: { store.allowsBoost },
+                set: { store.allowsBoost = $0 }
+            ))
             Divider()
             Toggle("Open at Login", isOn: Binding(
                 get: { status == .enabled || status == .requiresApproval },

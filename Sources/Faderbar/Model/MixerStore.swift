@@ -31,6 +31,17 @@ final class MixerStore {
         }
     }
 
+    /// Whether sliders go up to 200 %. Off by default.
+    var allowsBoost: Bool {
+        didSet {
+            guard allowsBoost != oldValue else { return }
+            boostChanged()
+        }
+    }
+
+    /// The highest volume a slider can be set to.
+    var volumeCeiling: Float { allowsBoost ? MixerApp.boostCeiling : 1 }
+
     /// True when Reset All Volumes would change something, including remembered
     /// volumes of apps that are not running.
     var canResetAll: Bool {
@@ -46,7 +57,9 @@ final class MixerStore {
     @ObservationIgnored private let isDemo: Bool
     @ObservationIgnored private var systemListeners: [PropertyListener] = []
     @ObservationIgnored private var deviceListeners: [PropertyListener] = []
-    @ObservationIgnored private var processListeners: [AudioObjectID: PropertyListener] = [:]
+    @ObservationIgnored private var processListeners: [AudioObjectID: [PropertyListener]] = [:]
+    /// Every audio process seen so far, to tell which ones are new.
+    @ObservationIgnored private var knownProcesses: Set<AudioObjectID> = []
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
     @ObservationIgnored private var refreshScheduled = false
     @ObservationIgnored private var saveScheduled = false
@@ -62,26 +75,35 @@ final class MixerStore {
     }
 
     private static let settingsKey = "appSettings"
+    private static let boostKey = "allowsBoost"
     private static let ownPID = getpid()
     /// How long audio IO keeps running after an app with a custom volume goes quiet.
     /// Keeping it warm means the start of the next sound is not lost.
-    private static let idleStopDelay: Duration = .seconds(5)
+    private static let idleStopDelay: Duration = .seconds(30)
 
     /// - Parameters:
     ///   - persistsSettings: Pass `false` for a throwaway store that neither reads nor
     ///     writes saved volumes. The diagnostics use this so they never disturb the
     ///     user's settings or a running copy of the app.
     ///   - permissionOverride: Skips the permission lookup. For diagnostics only.
-    init(persistsSettings: Bool = true, permissionOverride: CapturePermission.Status? = nil) {
+    ///   - allowsBoost: Overrides the saved preference. For diagnostics only.
+    init(
+        persistsSettings: Bool = true,
+        permissionOverride: CapturePermission.Status? = nil,
+        allowsBoost: Bool? = nil
+    ) {
         self.persistsSettings = persistsSettings
         self.permissionOverride = permissionOverride
         self.isDemo = false
+        let boost = allowsBoost ?? (persistsSettings && UserDefaults.standard.bool(forKey: Self.boostKey))
+        self.allowsBoost = boost
+        let ceiling = boost ? MixerApp.boostCeiling : 1
         if persistsSettings,
            let data = UserDefaults.standard.data(forKey: Self.settingsKey),
            let decoded = try? JSONDecoder().decode([String: SavedSetting].self, from: data) {
             settings = decoded.mapValues {
-                SavedSetting(volume: min(max($0.volume.isFinite ? $0.volume : 1, 0), 1), isMuted: $0.isMuted)
-            }
+                SavedSetting(volume: min(max($0.volume.isFinite ? $0.volume : 1, 0), ceiling), isMuted: $0.isMuted)
+            }.filter { MixerApp.isAdjusted(volume: $0.value.volume, isMuted: $0.value.isMuted) }
         } else {
             settings = [:]
         }
@@ -90,6 +112,7 @@ final class MixerStore {
         let system = AudioObjectID.system
         systemListeners = [
             PropertyListener(system, AudioObjectPropertyAddress(kAudioHardwarePropertyProcessObjectList)) { [weak self] in
+                self?.attachNewProcesses()
                 self?.scheduleRefresh()
             },
             PropertyListener(system, AudioObjectPropertyAddress(kAudioHardwarePropertyDefaultOutputDevice)) { [weak self] in
@@ -122,6 +145,7 @@ final class MixerStore {
         persistsSettings = false
         permissionOverride = .authorized
         isDemo = true
+        allowsBoost = false
         settings = [:]
         permission = .authorized
         apps = demoApps
@@ -135,7 +159,8 @@ final class MixerStore {
     // MARK: - Intents
 
     func setVolume(_ volume: Float, for app: MixerApp) {
-        app.volume = min(max(volume, 0), 1)
+        guard volume.isFinite else { return }
+        app.volume = min(max(volume, 0), volumeCeiling)
         if app.isMuted, volume > 0 {
             app.isMuted = false
         }
@@ -153,7 +178,7 @@ final class MixerStore {
         if app.isMuted || app.volume < 0.005 {
             // A slider at zero would stay silent after unmuting, so bring it back up.
             if app.volume < 0.005 {
-                app.volume = app.volumeBeforeEdit ?? 0.5
+                app.volume = min(app.volumeBeforeEdit ?? 0.5, volumeCeiling)
             }
             app.isMuted = false
         } else {
@@ -244,6 +269,26 @@ final class MixerStore {
 
     // MARK: - Settings
 
+    private func boostChanged() {
+        if persistsSettings {
+            UserDefaults.standard.set(allowsBoost, forKey: Self.boostKey)
+        }
+        guard !allowsBoost else { return }
+        // Bring everything that was boosted back to 100 %.
+        for app in apps {
+            if app.volume > 1 {
+                app.volume = 1
+            }
+            if let before = app.volumeBeforeEdit, before > 1 {
+                app.volumeBeforeEdit = 1
+            }
+        }
+        settings = settings.mapValues { SavedSetting(volume: min($0.volume, 1), isMuted: $0.isMuted) }
+            .filter { MixerApp.isAdjusted(volume: $0.value.volume, isMuted: $0.value.isMuted) }
+        scheduleSave()
+        reconcileTaps()
+    }
+
     private func didChangeSetting(of app: MixerApp) {
         if app.isAdjusted {
             settings[app.id] = SavedSetting(volume: app.volume, isMuted: app.isMuted)
@@ -323,6 +368,7 @@ final class MixerStore {
             dropTap(of: app)
         }
         processListeners = [:]
+        knownProcesses = []
         deviceListeners = []
         currentDevice = nil
         refreshDevices()
@@ -345,15 +391,35 @@ final class MixerStore {
     /// A process started or stopped playing. Starting is handled right here, without
     /// waiting for the debounced refresh, so as little of the sound as possible is lost.
     private func processRunningStateChanged(_ objectID: AudioObjectID) {
-        let isRunning = ((try? objectID.value(
-            AudioObjectPropertyAddress(kAudioProcessPropertyIsRunningOutput), default: UInt32(0)
-        )) ?? 0) != 0
-        if isRunning,
+        // "Is running" arrives a moment before "is running output", and for some
+        // processes it is the only one of the two that arrives at all.
+        func isOn(_ selector: AudioObjectPropertySelector) -> Bool {
+            ((try? objectID.value(AudioObjectPropertyAddress(selector), default: UInt32(0))) ?? 0) != 0
+        }
+        let playsOutput = isOn(kAudioProcessPropertyIsRunningOutput)
+        if playsOutput || isOn(kAudioProcessPropertyIsRunning),
            let app = apps.first(where: { $0.processes.contains { $0.objectID == objectID } }),
            let tap = app.tap, tap.mode == .control, !tap.isRunning, needsIO(app, tap: tap, isPlaying: true) {
             app.pendingStop?.cancel()
             app.pendingStop = nil
             try? startIO(of: tap, for: app)
+            if !playsOutput, tap.isRunning {
+                // "Is running" is also true for a process that only records. If no
+                // output follows, stop again soon instead of keeping IO warm.
+                app.pendingStop = Task { @MainActor [weak app, weak tap] in
+                    try? await Task.sleep(for: .seconds(2))
+                    guard !Task.isCancelled, let app, let tap, app.tap === tap else { return }
+                    app.pendingStop = nil
+                    let playing = app.processes.contains {
+                        ((try? $0.objectID.value(
+                            AudioObjectPropertyAddress(kAudioProcessPropertyIsRunningOutput), default: UInt32(0)
+                        )) ?? 0) != 0
+                    }
+                    if !playing {
+                        tap.stop()
+                    }
+                }
+            }
         }
         scheduleRefresh()
     }
@@ -369,12 +435,9 @@ final class MixerStore {
         // Watch every process for starting and stopping playback.
         let objectIDs = Set(processes.map(\.objectID))
         processListeners = processListeners.filter { objectIDs.contains($0.key) }
-        for objectID in objectIDs where processListeners[objectID] == nil {
-            processListeners[objectID] = PropertyListener(
-                objectID, AudioObjectPropertyAddress(kAudioProcessPropertyIsRunningOutput)
-            ) { [weak self] in
-                self?.processRunningStateChanged(objectID)
-            }
+        knownProcesses = objectIDs
+        for objectID in objectIDs {
+            watchRunningState(of: objectID)
         }
         AppResolver.forget(notIn: processes)
 
@@ -415,6 +478,54 @@ final class MixerStore {
         reconcileTaps()
     }
 
+    private func watchRunningState(of objectID: AudioObjectID) {
+        guard processListeners[objectID] == nil else { return }
+        let listeners = [kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyIsRunning].compactMap {
+            PropertyListener(objectID, AudioObjectPropertyAddress($0)) { [weak self] in
+                self?.processRunningStateChanged(objectID)
+            }
+        }
+        // Left empty, so that the next refresh tries again.
+        processListeners[objectID] = listeners.isEmpty ? nil : listeners
+    }
+
+    /// A process registered with the audio system. If it belongs to an app with a
+    /// custom volume, add it to that app's tap right away: a new process starts playing
+    /// within a few hundredths of a second, sooner than the debounced refresh runs.
+    private func attachNewProcesses() {
+        guard !isDemo, apps.contains(where: \.isAdjusted) || !settings.isEmpty else { return }
+        let ids = (try? AudioObjectID.system.array(
+            AudioObjectPropertyAddress(kAudioHardwarePropertyProcessObjectList), of: AudioObjectID.self
+        )) ?? []
+        let alive = Set(ids)
+        var needsRefresh = false
+        for id in ids where !knownProcesses.contains(id) {
+            guard let process = HALProcess(objectID: id), process.pid != Self.ownPID else { continue }
+            let owner = AppResolver.owner(of: process)
+            guard owner.id != Bundle.main.bundleIdentifier else { continue }
+            guard let app = apps.first(where: { $0.id == owner.id }), app.isAdjusted else {
+                if settings[owner.id] != nil {
+                    // An app with a saved volume that has no row yet.
+                    needsRefresh = true
+                } else {
+                    // This early an owner can be a guess, so let the refresh decide again.
+                    AppResolver.forget(process)
+                }
+                continue
+            }
+            guard !app.processes.contains(where: { $0.objectID == id }) else { continue }
+            knownProcesses.insert(id)
+            watchRunningState(of: id)
+            app.processes = app.processes.filter { alive.contains($0.objectID) } + [process]
+            reconcileTap(for: app)
+            // The process may already be playing: its listeners were only added just now.
+            processRunningStateChanged(id)
+        }
+        if needsRefresh {
+            refreshProcesses()
+        }
+    }
+
     /// Removes rows for apps that are silent and back at their default volume.
     private func pruneIdleApps() {
         guard !isPresented else { return }
@@ -437,6 +548,10 @@ final class MixerStore {
         app.tap = nil
         if app.level != 0 {
             app.level = 0
+        }
+        app.limitHold = 0
+        if app.isLimiting {
+            app.isLimiting = false
         }
     }
 
@@ -500,10 +615,23 @@ final class MixerStore {
             return
         }
 
-        if !forceRebuild, let tap = app.tap,
-           tap.mode == desired, tap.processObjects == objects, tap.outputDeviceUID == device.uid {
-            tap.state.targetGain = app.gain
-        } else {
+        var reused = false
+        if !forceRebuild, let tap = app.tap, tap.mode == desired, tap.outputDeviceUID == device.uid {
+            if tap.processObjects != objects {
+                // A helper process came or went. Hand the live tap the new list; if the
+                // system refuses, the tap is rebuilt below.
+                // Only while it is playing: a stopped tap has no sound to interrupt, and
+                // a fresh tap is the better-proven way to start.
+                if tap.isRunning, (try? tap.updateProcesses(objects)) != nil {
+                    verifyUpdate(of: tap, for: app)
+                }
+            }
+            if tap.processObjects == objects {
+                tap.state.targetGain = app.gain
+                reused = true
+            }
+        }
+        if !reused {
             // Build the replacement before tearing the old tap down. Both mute the app,
             // so a rebuild (a helper process came or went, the device changed) gives a
             // few milliseconds of silence instead of a burst at full volume.
@@ -514,6 +642,9 @@ final class MixerStore {
                     processObjects: objects, outputDevice: device, mode: desired,
                     gain: app.gain, initialGain: desired == .control ? audibleGain : nil, name: app.name
                 )
+                if desired == .control, let old, old.mode == .control {
+                    new.state.seedLimiter(old.state.limiterReduction)
+                }
                 dropTap(of: app)
                 app.tap = new
                 observeInterruptions(of: new, for: app)
@@ -573,6 +704,30 @@ final class MixerStore {
         }
     }
 
+    /// After a live tap was given a new process list, makes sure it still plays. A tap
+    /// that mutes an app without playing it must never be left in place.
+    private func verifyUpdate(of tap: ProcessTap, for app: MixerApp) {
+        guard tap.mode == .control else { return }
+        let callbacksBefore = tap.state.callbackCount
+        let wasRunning = tap.isRunning
+        Task { @MainActor [weak self, weak app, weak tap] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, let app, let tap, app.tap === tap else { return }
+            if wasRunning, tap.isRunning, tap.state.callbackCount == callbacksBefore,
+               callbacksBefore > tap.callbacksAtStart {
+                // Audio IO was flowing and stalled right after the update: go back to
+                // rebuilding taps for the rest of this run.
+                ProcessTap.inPlaceUpdatesDisabled.store(true, ordering: .relaxed)
+                self.dropTap(of: app)
+                self.reconcileTap(for: app)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard app.tap === tap else { return }
+            self.giveUpControlIfUnplayable(app, tap: tap)
+        }
+    }
+
     private func giveUpControlIfUnplayable(_ app: MixerApp, tap: ProcessTap) {
         guard tap.mode == .control, tap.isRunning, tap.state.consecutiveLayoutMismatches > 20 else { return }
         let objects = app.processes.map(\.objectID).sorted()
@@ -611,6 +766,10 @@ final class MixerStore {
             MainActor.assumeIsolated { self?.updateMeters() }
         }
         timer.tolerance = 0.005
+        // Forget limiting that happened while nobody was looking.
+        for app in apps {
+            _ = app.tap?.state.takeLimited()
+        }
         RunLoop.main.add(timer, forMode: .common)
         meterTimer = timer
     }
@@ -618,8 +777,14 @@ final class MixerStore {
     private func stopMetering() {
         meterTimer?.invalidate()
         meterTimer = nil
-        for app in apps where app.level != 0 {
-            app.level = 0
+        for app in apps {
+            if app.level != 0 {
+                app.level = 0
+            }
+            app.limitHold = 0
+            if app.isLimiting {
+                app.isLimiting = false
+            }
         }
     }
 
@@ -642,6 +807,14 @@ final class MixerStore {
                         provedCapture = true
                     }
                 }
+            }
+            if let tap = app.tap, tap.isRunning, tap.state.takeLimited() {
+                app.limitHold = 12
+            } else if app.limitHold > 0 {
+                app.limitHold -= 1
+            }
+            if app.isLimiting != (app.limitHold > 0) {
+                app.isLimiting = app.limitHold > 0
             }
             let level = target > app.level ? target : max(target, app.level - 0.06)
             if abs(level - app.level) > 0.001 {

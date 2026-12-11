@@ -25,6 +25,7 @@
 ## Features
 
 - **Per-app volume and mute.** Turn the music down and keep the call loud.
+- **Boost quiet apps.** Optionally go up to 200 %, with a limiter that prevents clipping.
 - **Live level meters.** See which app is making noise.
 - **Output switching.** Pick the output device and set the system volume in the same window.
 - **Native.** Looks and behaves like the system's Sound menu, in English and German.
@@ -50,7 +51,7 @@ Click the sliders icon in the menu bar, then **Allow Access…** the first time.
 
 - Drag a slider to change an app's volume. Click the speaker to mute it.
 - Right-click an app to reset it.
-- The **⋯** menu has **Reset All Volumes** and **Open at Login**.
+- The **⋯** menu has **Reset All Volumes**, **Allow Volume Above 100%** and **Open at Login**.
 
 ## Privacy
 
@@ -60,9 +61,8 @@ Faderbar never records, stores or sends audio. It makes no network connections a
 
 - Surround and Spatial Audio from an app with a custom volume play in stereo.
 - An app with a custom volume plays on the system's output device, even if the app chose another one.
-- After a few seconds of silence, the very start of an app's next sound can be lost.
+- After half a minute of silence, the very start of an app's next sound can be lost.
 - A helper process that an app starts later can play at full volume for a split second.
-- Volume cannot go above 100 %.
 - Not yet tested with USB headsets, audio interfaces or multichannel outputs.
 - Not for the Mac App Store, because it reads the permission state through a private system framework.
 

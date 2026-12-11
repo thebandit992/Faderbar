@@ -38,6 +38,11 @@ enum AppResolver {
         cache = cache.filter { keys.contains($0.key) }
     }
 
+    /// Drops the cached owner of one process, so it is worked out again next time.
+    static func forget(_ process: HALProcess) {
+        cache[Key(objectID: process.objectID, pid: process.pid)] = nil
+    }
+
     private static func resolve(_ process: HALProcess) -> Owner {
         // 1. A regular (Dock) app in the process's own ancestry. This comes first
         //    because responsibility is inherited when one app launches another, which

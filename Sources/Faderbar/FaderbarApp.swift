@@ -16,6 +16,19 @@ enum Main {
         if let path = value(after: "--selftest") {
             SelfTest.run(logPath: path)
         }
+        if let index = arguments.firstIndex(of: "--tone-helper") {
+            guard arguments.count > index + 3, let idle = Double(arguments[index + 1]),
+                  let milliseconds = Int(arguments[index + 2]), let count = Int(arguments[index + 3]),
+                  idle.isFinite, (0...3600).contains(idle), (1...60_000).contains(milliseconds), (0...1000).contains(count)
+            else {
+                FileHandle.standardError.write(Data("usage: Faderbar --tone-helper <idle seconds> <tone milliseconds> <count>\n".utf8))
+                exit(64)
+            }
+            ToneHelper.run(idleSeconds: idle, burstMilliseconds: milliseconds, bursts: count)
+        }
+        if let path = value(after: "--latencytest") {
+            MainActor.assumeIsolated { LatencyTest.run(logPath: path) }
+        }
         if let path = value(after: "--demo") {
             MainActor.assumeIsolated { Demo.run(directory: path) }
         }

@@ -15,7 +15,8 @@ enum Snapshot {
         // A throwaway store: it never reads or writes the user's saved volumes.
         let store = MixerStore(
             persistsSettings: false,
-            permissionOverride: CommandLine.arguments.contains("--assume-authorized") ? .authorized : nil
+            permissionOverride: CommandLine.arguments.contains("--assume-authorized") ? .authorized : nil,
+            allowsBoost: CommandLine.arguments.contains("--allow-boost") ? true : nil
         )
         let host = NSHostingView(
             rootView: MixerView()
@@ -30,7 +31,7 @@ enum Snapshot {
         window.orderFrontRegardless()
         store.isPresented = true
 
-        // `--set-volume <app id> <0…1>` exercises the full volume control path.
+        // `--set-volume <app id> <0…1>` (up to 2 with `--allow-boost`) exercises the full volume control path.
         let arguments = CommandLine.arguments
         if let index = arguments.firstIndex(of: "--set-volume"), arguments.count > index + 2,
            let volume = Float(arguments[index + 2]) {
@@ -62,7 +63,7 @@ enum Snapshot {
                 let summary = store.apps.map {
                     "\($0.name) [\($0.id)] playing=\($0.isPlaying) volume=\($0.volume) tap=\($0.tap.map { "\($0.mode)" } ?? "none") level=\($0.level)"
                 }
-                try? (["permission=\(store.permission) tapsCreated=\(ProcessTap.creationCount.load(ordering: .relaxed))"] + summary).joined(separator: "\n")
+                try? (["permission=\(store.permission) tapsCreated=\(ProcessTap.creationCount.load(ordering: .relaxed)) tapsUpdated=\(ProcessTap.updateCount.load(ordering: .relaxed))"] + summary).joined(separator: "\n")
                     .write(toFile: path + ".txt", atomically: true, encoding: .utf8)
                 store.shutDown()
                 exit(0)

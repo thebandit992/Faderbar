@@ -14,6 +14,7 @@
 "This device has no volume control." = "Dieses Gerät hat keine Lautstärkeregelung.";
 "Reset Volume" = "Lautstärke zurücksetzen";
 "Reset All Volumes" = "Alle Lautstärken zurücksetzen";
+"Allow Volume Above 100%" = "Lautstärke über 100 % erlauben";
 "Open at Login" = "Bei der Anmeldung öffnen";
 "About Faderbar" = "Über Faderbar";
 "Quit Faderbar" = "Faderbar beenden";

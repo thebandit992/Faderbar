@@ -27,7 +27,13 @@ For every app with a custom volume, Faderbar:
 
 An app you move back to 100 % stays routed through Faderbar until the window closes,
 so dragging a slider through 100 % never interrupts the sound. The callback runs while
-an app plays and for a few seconds after, which keeps most sound starts intact.
+an app plays and for 30 seconds after, which keeps most sound starts intact.
+
+Above 100 % a peak limiter holds the output at full scale: instant attack, 30 ms hold,
+150 ms release, both channels linked. It only runs while the gain is above 1.
+
+When an app with a custom volume starts another process, the running tap is handed
+the new process list in place. If the system refuses, the tap is rebuilt.
 
 ## Failing safe
 
